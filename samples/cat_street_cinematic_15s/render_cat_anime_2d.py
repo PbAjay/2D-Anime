@@ -77,6 +77,8 @@ ls = fs.linesets[0]
 ls.select_silhouette = True
 ls.select_crease = True
 ls.select_border = True
+if ls.linestyle is None:
+    ls.linestyle = bpy.data.linestyles.new("AnimeInkStyle")
 ls.linestyle.color = (0.14, 0.10, 0.12)
 ls.linestyle.alpha = 0.85
 
