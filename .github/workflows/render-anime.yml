@@ -1,0 +1,72 @@
+name: Render 2D Anime (Before Again v4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: 'EEVEE samples per frame (16 = fast ~4 min, 32 = crisp ~8 min)'
+        required: false
+        default: '16'
+      resolution:
+        description: 'Resolution preset (720p_scope or 1080p_scope)'
+        required: false
+        default: '720p_scope'
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blender 4.2 LTS, Mesa Software GL, Xvfb & FFmpeg
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y ffmpeg xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libxrender1 libxi6 libxkbcommon0 libsm6 libxfixes3
+          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz
+          tar -xf blender-4.2.0-linux-x64.tar.xz
+          sudo mv blender-4.2.0-linux-x64 /usr/local/blender
+          sudo ln -sf /usr/local/blender/blender /usr/local/bin/blender
+          pip -q install opencv-python-headless numpy
+          blender --version
+
+      - name: Render 15s 2D-Anime Cat & Car Scene (EEVEE Next + Cel Shading + Outlines)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          MESA_GL_VERSION_OVERRIDE: "4.5"
+          GALLIUM_DRIVER: "llvmpipe"
+        run: |
+          mkdir -p render_out
+          xvfb-run -a -s "-screen 0 1280x720x24" \
+            blender -b -P samples/cat_street_cinematic_15s/render_cat_anime_2d.py -- \
+            --out_dir ./render_out \
+            --samples ${{ github.event.inputs.samples || '16' }} \
+            --preset ${{ github.event.inputs.resolution || '720p_scope' }}
+
+      - name: Apply Before-Again Optical Color Grade & Anamorphic Flares
+        run: |
+          python3 scripts/compositor_grade.py \
+            --input ./render_out/cat_anime_2d_raw.mp4 \
+            --output ./render_out/cat_anime_2d_graded.mp4
+
+      - name: Mix Cinematic Rain + Tension + Brake Audio (-14 LUFS)
+        run: |
+          ffmpeg -y -i ./render_out/cat_anime_2d_graded.mp4 \
+            -f lavfi -i "anoisesrc=d=15:c=pink:a=0.06,lowpass=f=1800" \
+            -f lavfi -i "sine=frequency=52:duration=15,afade=t=in:st=3:d=5,afade=t=out:st=8.5:d=0.4,volume=0.28" \
+            -f lavfi -i "anoisesrc=d=4.5:c=white:a=0.14,bandpass=f=1600:w=600,adelay=8500|8500" \
+            -filter_complex "[1:a][2:a][3:a]amix=inputs=3:duration=first,loudnorm=I=-14:TP=-1.0[aout]" \
+            -map 0:v -map "[aout]" -c:v libx264 -crf 17 -pix_fmt yuv420p -c:a aac -b:a 256k \
+            ./render_out/cat_anime_2d_final_15s.mp4
+          python3 scripts/audit_audio.py --video ./render_out/cat_anime_2d_final_15s.mp4 || true
+
+      - name: Upload Finished 15s Anime Video Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: before-again-cat-anime-15s
+          path: |
+            render_out/cat_anime_2d_final_15s.mp4
+            audio_report.json
+          retention-days: 14
