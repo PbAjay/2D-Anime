@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-15-Second 2D/3D Hybrid Anime Cinematic Sample (v4.1 — Headless Cloud Safe)
-360 frames @ 24 FPS | 2.39:1 Cinemascope | Works 100% headless on GitHub Actions!
-  - Supports CYCLES_CPU (zero OpenGL crashes + OIDN denoising) and EEVEE
-  - Stylized Anime Shading + Rim Light + Freestyle Colored Ink Outlines (#24191C)
+15-Second 2D/3D Hybrid Anime Cinematic Sample (v5.0 — 10x Parallel Fast Cloud Render)
+360 frames @ 24 FPS (or 180 frames on-2s) | 2.39:1 Cinemascope
+  - Renders frame ranges (--start_frame .. --end_frame --frame_step) as PNGs for
+    10-way parallel GitHub Actions execution (~5-8 min total wall-clock time!)
+  - Fast Cycles CPU (6 adaptive samples + OIDN denoiser + low bounces)
+  - Stylized Anime Rim Lighting + Freestyle Colored Ink Outlines (#24191C)
   - Painterly Kuwahara Brush-Stroke Filter + Fog Glow + Horizontal Anamorphic Streaks
-  - 9 Hollywood Camera Cuts (Macro Paw -> Telephoto Car -> OTS -> Overhead ->
-    Driver Panic -> Wheel-Lock Slow-Mo -> 36-deg Drift -> Cat Leap -> Aftermath)
 """
 import argparse
 import math
@@ -17,39 +17,33 @@ import bpy
 
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 parser = argparse.ArgumentParser()
-parser.add_argument("--out_dir", default="./render_out")
-parser.add_argument("--engine", default="CYCLES_CPU", choices=["CYCLES_CPU", "EEVEE"])
-parser.add_argument("--samples", type=int, default=12)
+parser.add_argument("--out_dir", default="./chunk_out")
+parser.add_argument("--start_frame", type=int, default=1)
+parser.add_argument("--end_frame", type=int, default=360)
+parser.add_argument("--frame_step", type=int, default=2)
+parser.add_argument("--samples", type=int, default=6)
 parser.add_argument("--preset", default="720p_scope", choices=["720p_scope", "1080p_scope"])
 args = parser.parse_args(argv)
 os.makedirs(args.out_dir, exist_ok=True)
 
 # ---------------------------------------------------------------------------
-# 1. RENDER ENGINE + ANIME FREESTYLE INK OUTLINES
+# 1. FAST CYCLES CPU + ANIME FREESTYLE INK OUTLINES
 # ---------------------------------------------------------------------------
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
-use_eevee = (args.engine == "EEVEE")
-
-if use_eevee:
-    scene.render.engine = (
-        'BLENDER_EEVEE_NEXT'
-        if 'BLENDER_EEVEE_NEXT' in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items
-        else 'BLENDER_EEVEE'
-    )
-    if hasattr(scene.eevee, "taa_render_samples"):
-        scene.eevee.taa_render_samples = args.samples
-else:
-    scene.render.engine = 'CYCLES'
-    scene.cycles.device = 'CPU'
-    scene.cycles.samples = args.samples
-    scene.cycles.use_adaptive_sampling = True
-    scene.cycles.adaptive_threshold = 0.08
-    scene.cycles.use_denoising = True
-    scene.cycles.max_bounces = 3
-    scene.cycles.diffuse_bounces = 2
-    scene.cycles.glossy_bounces = 2
-    scene.cycles.volume_bounces = 0
+scene.render.engine = 'CYCLES'
+scene.cycles.device = 'CPU'
+scene.cycles.samples = args.samples
+scene.cycles.use_adaptive_sampling = True
+scene.cycles.adaptive_threshold = 0.10
+scene.cycles.use_denoising = True
+scene.cycles.max_bounces = 2
+scene.cycles.diffuse_bounces = 1
+scene.cycles.glossy_bounces = 1
+scene.cycles.transmission_bounces = 0
+scene.cycles.volume_bounces = 0
+scene.cycles.transparent_max_bounces = 2
+scene.render.threads_mode = 'AUTO'
 
 if args.preset == "1080p_scope":
     scene.render.resolution_x, scene.render.resolution_y = 1920, 804
@@ -57,13 +51,13 @@ else:
     scene.render.resolution_x, scene.render.resolution_y = 1280, 536
 
 scene.render.fps = 24
-scene.frame_start = 1
-scene.frame_end = 360
-scene.render.image_settings.file_format = 'FFMPEG'
-scene.render.ffmpeg.format = 'MPEG4'
-scene.render.ffmpeg.codec = 'H264'
-scene.render.ffmpeg.constant_rate_factor = 'HIGH'
-scene.render.filepath = os.path.join(args.out_dir, "cat_anime_2d_raw.mp4")
+scene.frame_start = args.start_frame
+scene.frame_end = args.end_frame
+scene.frame_step = args.frame_step
+scene.render.image_settings.file_format = 'PNG'
+scene.render.image_settings.compression = 15
+scene.render.use_file_extension = True
+scene.render.filepath = os.path.join(args.out_dir, "frame_")
 
 # Enable Freestyle for crisp 2D anime ink outlines (#24191C)
 scene.render.use_freestyle = True
@@ -103,7 +97,7 @@ bg.inputs["Strength"].default_value = 0.9
 wl.new(bg.outputs["Background"], w_out.inputs["Surface"])
 
 # ---------------------------------------------------------------------------
-# 3. ANIME SHADERS (Works on BOTH EEVEE Next and Cycles CPU!)
+# 3. STYLIZED ANIME SHADERS (Cycles CPU + Fresnel Rim)
 # ---------------------------------------------------------------------------
 def make_anime_mat(name, shadow_rgb, mid_rgb, lit_rgb, rim_rgb=(1.0, 0.82, 0.48), rim_strength=0.55):
     mat = bpy.data.materials.new(name)
@@ -113,63 +107,24 @@ def make_anime_mat(name, shadow_rgb, mid_rgb, lit_rgb, rim_rgb=(1.0, 0.82, 0.48)
     n.clear()
 
     out = n.new("ShaderNodeOutputMaterial")
-    if use_eevee:
-        diff = n.new("ShaderNodeBsdfDiffuse")
-        diff.inputs["Color"].default_value = (1, 1, 1, 1)
-        s2rgb = n.new("ShaderNodeShaderToRGB")
-        ramp = n.new("ShaderNodeValToRGB")
-        ramp.color_ramp.interpolation = 'CONSTANT'
-        ramp.color_ramp.elements[0].position = 0.0
-        ramp.color_ramp.elements[0].color = (*shadow_rgb, 1.0)
-        ramp.color_ramp.elements[1].position = 0.28
-        ramp.color_ramp.elements[1].color = (*mid_rgb, 1.0)
-        e2 = ramp.color_ramp.elements.new(0.66)
-        e2.color = (*lit_rgb, 1.0)
+    bsdf = n.new("ShaderNodeBsdfPrincipled")
+    bsdf.inputs["Base Color"].default_value = (*mid_rgb, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.55
 
-        lw = n.new("ShaderNodeLayerWeight")
-        lw.inputs["Blend"].default_value = 0.26
-        rim_ramp = n.new("ShaderNodeValToRGB")
-        rim_ramp.color_ramp.interpolation = 'CONSTANT'
-        rim_ramp.color_ramp.elements[0].position = 0.72
-        rim_ramp.color_ramp.elements[0].color = (0, 0, 0, 1)
-        rim_ramp.color_ramp.elements[1].position = 0.74
-        rim_ramp.color_ramp.elements[1].color = (*rim_rgb, 1.0)
+    lw = n.new("ShaderNodeLayerWeight")
+    lw.inputs["Blend"].default_value = 0.26
+    rim_ramp = n.new("ShaderNodeValToRGB")
+    rim_ramp.color_ramp.interpolation = 'CONSTANT'
+    rim_ramp.color_ramp.elements[0].position = 0.72
+    rim_ramp.color_ramp.elements[0].color = (0, 0, 0, 1)
+    rim_ramp.color_ramp.elements[1].position = 0.75
+    rim_ramp.color_ramp.elements[1].color = (*rim_rgb, 1.0)
 
-        mix_rim = n.new("ShaderNodeMix")
-        mix_rim.data_type = 'RGBA'
-        mix_rim.blend_type = 'ADD'
-        mix_rim.inputs["Factor"].default_value = rim_strength
-
-        em = n.new("ShaderNodeEmission")
-        em.inputs["Strength"].default_value = 1.0
-
-        l.new(diff.outputs["BSDF"], s2rgb.inputs["Shader"])
-        l.new(s2rgb.outputs["Color"], ramp.inputs["Fac"])
-        l.new(lw.outputs["Facing"], rim_ramp.inputs["Fac"])
-        l.new(ramp.outputs["Color"], mix_rim.inputs[6])
-        l.new(rim_ramp.outputs["Color"], mix_rim.inputs[7])
-        l.new(mix_rim.outputs[2], em.inputs["Color"])
-        l.new(em.outputs["Emission"], out.inputs["Surface"])
-    else:
-        # Cycles-compatible stylized anime shader with crisp Fresnel rim light
-        bsdf = n.new("ShaderNodeBsdfPrincipled")
-        bsdf.inputs["Base Color"].default_value = (*mid_rgb, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.55
-
-        lw = n.new("ShaderNodeLayerWeight")
-        lw.inputs["Blend"].default_value = 0.26
-        rim_ramp = n.new("ShaderNodeValToRGB")
-        rim_ramp.color_ramp.interpolation = 'CONSTANT'
-        rim_ramp.color_ramp.elements[0].position = 0.72
-        rim_ramp.color_ramp.elements[0].color = (0, 0, 0, 1)
-        rim_ramp.color_ramp.elements[1].position = 0.75
-        rim_ramp.color_ramp.elements[1].color = (*rim_rgb, 1.0)
-
-        if "Emission Color" in bsdf.inputs:
-            l.new(rim_ramp.outputs["Color"], bsdf.inputs["Emission Color"])
-            bsdf.inputs["Emission Strength"].default_value = rim_strength
-        l.new(lw.outputs["Facing"], rim_ramp.inputs["Fac"])
-        l.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+    if "Emission Color" in bsdf.inputs:
+        l.new(rim_ramp.outputs["Color"], bsdf.inputs["Emission Color"])
+        bsdf.inputs["Emission Strength"].default_value = rim_strength
+    l.new(lw.outputs["Facing"], rim_ramp.inputs["Fac"])
+    l.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
 
 
@@ -466,7 +421,7 @@ r_base = bpy.context.active_object
 r_base.data.materials.append(rain_em)
 r_mesh = r_base.data
 bpy.data.objects.remove(r_base)
-for i in range(220):
+for i in range(180):
     ro = bpy.data.objects.new(f"Rain_{i}", r_mesh)
     scene.collection.objects.link(ro)
     x, y, z0 = rng.uniform(-10, 10), rng.uniform(-4, 55), rng.uniform(1, 12)
@@ -477,7 +432,7 @@ for i in range(220):
     ro.keyframe_insert("location", frame=360)
 
 # ---------------------------------------------------------------------------
-# 7. 9 HOLLYWOOD CAMERA CUTS
+# 7. 9 HOLLYWOOD CAMERA CUTS (Chunk-Safe Active Camera Binding)
 # ---------------------------------------------------------------------------
 def make_cam(name, loc, target, lens=50.0, fstop=2.2):
     cd = bpy.data.cameras.new(name)
@@ -506,14 +461,18 @@ c7 = make_cam("C7_DriftAction",    ( 3.8, 2.2, 0.72), car_root,      26,  2.8)
 c8 = make_cam("C8_CatEscape",      ( 1.2, 0.2, 0.55), cat_root,      40,  2.2)
 c9 = make_cam("C9_Aftermath",      (-2.2, 1.5, 1.10), car_root,      50,  2.4)
 
-scene.camera = c1
-for frame, cam, lbl in [
+cuts = [
     (1, c1, "01_MacroPaw"), (44, c2, "02_Telephoto"), (85, c3, "03_OTS"),
     (133, c4, "04_Overhead"), (169, c5, "05_Driver"), (205, c6, "06_WheelLock"),
     (253, c7, "07_Drift"), (301, c8, "08_Escape"), (337, c9, "09_Aftermath"),
-]:
+]
+active_cam = c1
+for frame, cam, lbl in cuts:
     m = scene.timeline_markers.new(lbl, frame=frame)
     m.camera = cam
+    if frame <= args.start_frame:
+        active_cam = cam
+scene.camera = active_cam
 
 # ---------------------------------------------------------------------------
 # 8. COMPOSITOR: PAINTERLY KUWAHARA + FOG GLOW + ANAMORPHIC STREAKS
@@ -551,4 +510,4 @@ cl.new(g_fog.outputs["Image"], g_streak.inputs["Image"])
 cl.new(g_streak.outputs["Image"], comp.inputs["Image"])
 
 bpy.ops.render.render(animation=True)
-print("Rendered 15s 2D-Anime video ->", scene.render.filepath)
+print(f"Rendered frames {args.start_frame}..{args.end_frame} (step={args.frame_step}) -> {args.out_dir}")
