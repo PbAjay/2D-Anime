@@ -1,4 +1,4 @@
-name: Render 2D Anime FAST 10x Parallel (Before Again v6)
+name: Render 2D Anime FAST 10x Parallel (Before Again v6.1)
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 
@@ -29,14 +29,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Blender 4.2 LTS
+      - name: Cache Blender 4.2 LTS
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: /tmp/blender-4.2.0
+          key: blender-4.2.0-linux-x64
+
+      - name: Install Blender 4.2 LTS (Staggered + Retry Safe)
         run: |
-          sudo apt-get -qq update
+          sudo apt-get -qq update || true
           sudo apt-get -qq install -y libxrender1 libxi6 libxkbcommon0 libsm6 libxfixes3 libgl1
-          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz
-          tar -xf blender-4.2.0-linux-x64.tar.xz
-          sudo mv blender-4.2.0-linux-x64 /usr/local/blender
-          sudo ln -sf /usr/local/blender/blender /usr/local/bin/blender
+          if [ ! -x /tmp/blender-4.2.0/blender ]; then
+            sleep $(( ${{ matrix.chunk }} * 4 ))
+            wget -q --tries=6 --waitretry=5 --retry-connrefused --retry-on-http-error=429,500,502,503,504 \
+              https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz
+            tar -xf blender-4.2.0-linux-x64.tar.xz
+            mv blender-4.2.0-linux-x64 /tmp/blender-4.2.0
+          fi
+          sudo ln -sf /tmp/blender-4.2.0/blender /usr/local/bin/blender
 
       - name: Render Chunk ${{ matrix.chunk }} / 9 (Parallel CPU)
         run: |
@@ -79,7 +90,7 @@ jobs:
 
       - name: Install FFmpeg & OpenCV
         run: |
-          sudo apt-get -qq update
+          sudo apt-get -qq update || true
           sudo apt-get -qq install -y ffmpeg
           pip -q install opencv-python-headless numpy
 
