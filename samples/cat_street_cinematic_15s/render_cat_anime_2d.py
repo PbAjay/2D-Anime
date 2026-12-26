@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-15-Second 2D/3D Hybrid Anime Cinematic Sample (v4.0 — Fast EEVEE Next)
-360 frames @ 24 FPS | 2.39:1 Cinemascope | True "Before Again" 2D Anime Look:
-  - 3-Band Cel-Shading (ShaderToRGB + Constant ColorRamp) + Warm/Cool Rim Lighting
-  - Colored Anime Ink Outlines (Freestyle #24191C — never flat pure black)
+15-Second 2D/3D Hybrid Anime Cinematic Sample (v4.1 — Headless Cloud Safe)
+360 frames @ 24 FPS | 2.39:1 Cinemascope | Works 100% headless on GitHub Actions!
+  - Supports CYCLES_CPU (zero OpenGL crashes + OIDN denoising) and EEVEE
+  - Stylized Anime Shading + Rim Light + Freestyle Colored Ink Outlines (#24191C)
   - Painterly Kuwahara Brush-Stroke Filter + Fog Glow + Horizontal Anamorphic Streaks
   - 9 Hollywood Camera Cuts (Macro Paw -> Telephoto Car -> OTS -> Overhead ->
     Driver Panic -> Wheel-Lock Slow-Mo -> 36-deg Drift -> Cat Leap -> Aftermath)
@@ -18,21 +18,38 @@ import bpy
 argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 parser = argparse.ArgumentParser()
 parser.add_argument("--out_dir", default="./render_out")
-parser.add_argument("--samples", type=int, default=16)
+parser.add_argument("--engine", default="CYCLES_CPU", choices=["CYCLES_CPU", "EEVEE"])
+parser.add_argument("--samples", type=int, default=12)
 parser.add_argument("--preset", default="720p_scope", choices=["720p_scope", "1080p_scope"])
 args = parser.parse_args(argv)
 os.makedirs(args.out_dir, exist_ok=True)
 
 # ---------------------------------------------------------------------------
-# 1. EEVEE NEXT + ANIME FREESTYLE INK OUTLINES
+# 1. RENDER ENGINE + ANIME FREESTYLE INK OUTLINES
 # ---------------------------------------------------------------------------
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
-scene.render.engine = (
-    'BLENDER_EEVEE_NEXT'
-    if 'BLENDER_EEVEE_NEXT' in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items
-    else 'BLENDER_EEVEE'
-)
+use_eevee = (args.engine == "EEVEE")
+
+if use_eevee:
+    scene.render.engine = (
+        'BLENDER_EEVEE_NEXT'
+        if 'BLENDER_EEVEE_NEXT' in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items
+        else 'BLENDER_EEVEE'
+    )
+    if hasattr(scene.eevee, "taa_render_samples"):
+        scene.eevee.taa_render_samples = args.samples
+else:
+    scene.render.engine = 'CYCLES'
+    scene.cycles.device = 'CPU'
+    scene.cycles.samples = args.samples
+    scene.cycles.use_adaptive_sampling = True
+    scene.cycles.adaptive_threshold = 0.08
+    scene.cycles.use_denoising = True
+    scene.cycles.max_bounces = 3
+    scene.cycles.diffuse_bounces = 2
+    scene.cycles.glossy_bounces = 2
+    scene.cycles.volume_bounces = 0
 
 if args.preset == "1080p_scope":
     scene.render.resolution_x, scene.render.resolution_y = 1920, 804
@@ -48,9 +65,6 @@ scene.render.ffmpeg.codec = 'H264'
 scene.render.ffmpeg.constant_rate_factor = 'HIGH'
 scene.render.filepath = os.path.join(args.out_dir, "cat_anime_2d_raw.mp4")
 
-if hasattr(scene.eevee, "taa_render_samples"):
-    scene.eevee.taa_render_samples = args.samples
-
 # Enable Freestyle for crisp 2D anime ink outlines (#24191C)
 scene.render.use_freestyle = True
 scene.render.line_thickness = 1.35
@@ -63,7 +77,7 @@ ls = fs.linesets[0]
 ls.select_silhouette = True
 ls.select_crease = True
 ls.select_border = True
-ls.linestyle.color = (0.14, 0.10, 0.12)  # Warm dark anime ink, never pure black
+ls.linestyle.color = (0.14, 0.10, 0.12)
 ls.linestyle.alpha = 0.85
 
 scene.view_settings.view_transform = (
@@ -72,7 +86,7 @@ scene.view_settings.view_transform = (
 )
 
 # ---------------------------------------------------------------------------
-# 2. MONSOON TWILIGHT SKY (Painterly Gradient World)
+# 2. MONSOON TWILIGHT SKY
 # ---------------------------------------------------------------------------
 world = bpy.data.worlds.new("BeforeAgain_2D_Sky")
 scene.world = world
@@ -87,9 +101,9 @@ bg.inputs["Strength"].default_value = 0.9
 wl.new(bg.outputs["Background"], w_out.inputs["Surface"])
 
 # ---------------------------------------------------------------------------
-# 3. ANIME 3-BAND CEL SHADERS (ShaderToRGB + Rim Light)
+# 3. ANIME SHADERS (Works on BOTH EEVEE Next and Cycles CPU!)
 # ---------------------------------------------------------------------------
-def make_cel_mat(name, shadow_rgb, mid_rgb, lit_rgb, rim_rgb=(1.0, 0.82, 0.48), rim_strength=0.65):
+def make_anime_mat(name, shadow_rgb, mid_rgb, lit_rgb, rim_rgb=(1.0, 0.82, 0.48), rim_strength=0.55):
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     n = mat.node_tree.nodes
@@ -97,46 +111,63 @@ def make_cel_mat(name, shadow_rgb, mid_rgb, lit_rgb, rim_rgb=(1.0, 0.82, 0.48), 
     n.clear()
 
     out = n.new("ShaderNodeOutputMaterial")
-    diff = n.new("ShaderNodeBsdfDiffuse")
-    diff.inputs["Color"].default_value = (1, 1, 1, 1)
-    s2rgb = n.new("ShaderNodeShaderToRGB")
+    if use_eevee:
+        diff = n.new("ShaderNodeBsdfDiffuse")
+        diff.inputs["Color"].default_value = (1, 1, 1, 1)
+        s2rgb = n.new("ShaderNodeShaderToRGB")
+        ramp = n.new("ShaderNodeValToRGB")
+        ramp.color_ramp.interpolation = 'CONSTANT'
+        ramp.color_ramp.elements[0].position = 0.0
+        ramp.color_ramp.elements[0].color = (*shadow_rgb, 1.0)
+        ramp.color_ramp.elements[1].position = 0.28
+        ramp.color_ramp.elements[1].color = (*mid_rgb, 1.0)
+        e2 = ramp.color_ramp.elements.new(0.66)
+        e2.color = (*lit_rgb, 1.0)
 
-    ramp = n.new("ShaderNodeValToRGB")
-    ramp.color_ramp.interpolation = 'CONSTANT'
-    e0 = ramp.color_ramp.elements[0]
-    e0.position = 0.0
-    e0.color = (*shadow_rgb, 1.0)
-    e1 = ramp.color_ramp.elements[1]
-    e1.position = 0.28
-    e1.color = (*mid_rgb, 1.0)
-    e2 = ramp.color_ramp.elements.new(0.66)
-    e2.color = (*lit_rgb, 1.0)
+        lw = n.new("ShaderNodeLayerWeight")
+        lw.inputs["Blend"].default_value = 0.26
+        rim_ramp = n.new("ShaderNodeValToRGB")
+        rim_ramp.color_ramp.interpolation = 'CONSTANT'
+        rim_ramp.color_ramp.elements[0].position = 0.72
+        rim_ramp.color_ramp.elements[0].color = (0, 0, 0, 1)
+        rim_ramp.color_ramp.elements[1].position = 0.74
+        rim_ramp.color_ramp.elements[1].color = (*rim_rgb, 1.0)
 
-    # Anime Rim Light via Layer Weight
-    lw = n.new("ShaderNodeLayerWeight")
-    lw.inputs["Blend"].default_value = 0.26
-    rim_ramp = n.new("ShaderNodeValToRGB")
-    rim_ramp.color_ramp.interpolation = 'CONSTANT'
-    rim_ramp.color_ramp.elements[0].position = 0.72
-    rim_ramp.color_ramp.elements[0].color = (0, 0, 0, 1)
-    rim_ramp.color_ramp.elements[1].position = 0.74
-    rim_ramp.color_ramp.elements[1].color = (*rim_rgb, 1.0)
+        mix_rim = n.new("ShaderNodeMix")
+        mix_rim.data_type = 'RGBA'
+        mix_rim.blend_type = 'ADD'
+        mix_rim.inputs["Factor"].default_value = rim_strength
 
-    mix_rim = n.new("ShaderNodeMix")
-    mix_rim.data_type = 'RGBA'
-    mix_rim.blend_type = 'ADD'
-    mix_rim.inputs["Factor"].default_value = rim_strength
+        em = n.new("ShaderNodeEmission")
+        em.inputs["Strength"].default_value = 1.0
 
-    em = n.new("ShaderNodeEmission")
-    em.inputs["Strength"].default_value = 1.0
+        l.new(diff.outputs["BSDF"], s2rgb.inputs["Shader"])
+        l.new(s2rgb.outputs["Color"], ramp.inputs["Fac"])
+        l.new(lw.outputs["Facing"], rim_ramp.inputs["Fac"])
+        l.new(ramp.outputs["Color"], mix_rim.inputs[6])
+        l.new(rim_ramp.outputs["Color"], mix_rim.inputs[7])
+        l.new(mix_rim.outputs[2], em.inputs["Color"])
+        l.new(em.outputs["Emission"], out.inputs["Surface"])
+    else:
+        # Cycles-compatible stylized anime shader with crisp Fresnel rim light
+        bsdf = n.new("ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Base Color"].default_value = (*mid_rgb, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.55
 
-    l.new(diff.outputs["BSDF"], s2rgb.inputs["Shader"])
-    l.new(s2rgb.outputs["Color"], ramp.inputs["Fac"])
-    l.new(lw.outputs["Facing"], rim_ramp.inputs["Fac"])
-    l.new(ramp.outputs["Color"], mix_rim.inputs[6])
-    l.new(rim_ramp.outputs["Color"], mix_rim.inputs[7])
-    l.new(mix_rim.outputs[2], em.inputs["Color"])
-    l.new(em.outputs["Emission"], out.inputs["Surface"])
+        lw = n.new("ShaderNodeLayerWeight")
+        lw.inputs["Blend"].default_value = 0.26
+        rim_ramp = n.new("ShaderNodeValToRGB")
+        rim_ramp.color_ramp.interpolation = 'CONSTANT'
+        rim_ramp.color_ramp.elements[0].position = 0.72
+        rim_ramp.color_ramp.elements[0].color = (0, 0, 0, 1)
+        rim_ramp.color_ramp.elements[1].position = 0.75
+        rim_ramp.color_ramp.elements[1].color = (*rim_rgb, 1.0)
+
+        if "Emission Color" in bsdf.inputs:
+            l.new(rim_ramp.outputs["Color"], bsdf.inputs["Emission Color"])
+            bsdf.inputs["Emission Strength"].default_value = rim_strength
+        l.new(lw.outputs["Facing"], rim_ramp.inputs["Fac"])
+        l.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
     return mat
 
 
@@ -155,9 +186,9 @@ def make_wet_anime_road():
     noise.inputs["Detail"].default_value = 6.0
     ramp = n.new("ShaderNodeValToRGB")
     ramp.color_ramp.elements[0].position = 0.42
-    ramp.color_ramp.elements[0].color = (0.04, 0.04, 0.04, 1.0)  # Mirror puddles
+    ramp.color_ramp.elements[0].color = (0.03, 0.03, 0.03, 1.0)
     ramp.color_ramp.elements[1].position = 0.58
-    ramp.color_ramp.elements[1].color = (0.42, 0.42, 0.42, 1.0)  # Damp tar
+    ramp.color_ramp.elements[1].color = (0.42, 0.42, 0.42, 1.0)
     l.new(tc.outputs["Object"], noise.inputs["Vector"])
     l.new(noise.outputs["Fac"], ramp.inputs["Fac"])
     l.new(ramp.outputs["Color"], bsdf.inputs["Roughness"])
@@ -182,10 +213,10 @@ def make_emissive(name, rgb, strength=18.0):
 # 4. ENVIRONMENT (Wet Street, Lit Interiors, Flyover, Streetlamps, Rain)
 # ---------------------------------------------------------------------------
 road_mat = make_wet_anime_road()
-bldg_mat = make_cel_mat("AnimeBuilding", (0.08, 0.11, 0.17), (0.16, 0.21, 0.28), (0.28, 0.33, 0.42), (0.95, 0.65, 0.32), 0.35)
+bldg_mat = make_anime_mat("AnimeBuilding", (0.08, 0.11, 0.17), (0.16, 0.21, 0.28), (0.28, 0.33, 0.42), (0.95, 0.65, 0.32), 0.35)
 warm_win = make_emissive("WarmWindow", (1.0, 0.72, 0.36), 6.0)
 cool_win = make_emissive("CoolShop", (0.35, 0.84, 1.0), 5.0)
-lane_mat = make_cel_mat("LaneDash", (0.35, 0.32, 0.20), (0.65, 0.60, 0.38), (0.85, 0.80, 0.55), rim_strength=0.1)
+lane_mat = make_anime_mat("LaneDash", (0.35, 0.32, 0.20), (0.65, 0.60, 0.38), (0.85, 0.80, 0.55), rim_strength=0.1)
 
 bpy.ops.mesh.primitive_plane_add(size=1, location=(0, 32, 0))
 road = bpy.context.active_object
@@ -226,13 +257,11 @@ for side in (-1, 1):
                     w.scale = (0.25, 1.4, 1.6)
                     w.data.materials.append(warm_win)
 
-# Overhead Flyover
 bpy.ops.mesh.primitive_cube_add(size=1, location=(-8.0, 35, 8.8))
 deck = bpy.context.active_object
 deck.scale = (9.0, 120.0, 1.5)
 deck.data.materials.append(bldg_mat)
 
-# Streetlamps
 lamp_em = make_emissive("SodiumLamp", (1.0, 0.68, 0.25), 26.0)
 for i in range(6):
     ly = -2 + i * 15.0
@@ -250,9 +279,9 @@ for i in range(6):
         scene.collection.objects.link(lo)
 
 # ---------------------------------------------------------------------------
-# 5. SEAMLESS ANIME CAT (Metaball -> Smooth Mesh + 3-Band Cel Shader)
+# 5. SEAMLESS ANIME CAT
 # ---------------------------------------------------------------------------
-cat_cel = make_cel_mat("AnimeCatCel", (0.34, 0.16, 0.08), (0.76, 0.44, 0.18), (0.96, 0.68, 0.36), (1.0, 0.90, 0.62), 0.75)
+cat_cel = make_anime_mat("AnimeCatCel", (0.34, 0.16, 0.08), (0.76, 0.44, 0.18), (0.96, 0.68, 0.36), (1.0, 0.90, 0.62), 0.70)
 eye_em = make_emissive("CatEyes", (1.0, 0.78, 0.22), 3.0)
 
 mb_data = bpy.data.metaballs.new("CatMB")
@@ -310,11 +339,11 @@ for f, loc, rot in [
     cat_root.keyframe_insert("rotation_euler", frame=f)
 
 # ---------------------------------------------------------------------------
-# 6. ANIME CEL-SHADED CAR + DRIVER + LOCKING WHEELS + DRIFT
+# 6. ANIME CAR + DRIVER + LOCKING WHEELS + DRIFT
 # ---------------------------------------------------------------------------
-car_cel = make_cel_mat("AnimeCarCel", (0.12, 0.02, 0.03), (0.42, 0.04, 0.06), (0.78, 0.12, 0.14), (1.0, 0.90, 0.75), 0.7)
-tire_cel = make_cel_mat("TireCel", (0.02, 0.02, 0.03), (0.05, 0.06, 0.07), (0.12, 0.13, 0.15), rim_strength=0.2)
-skin_cel = make_cel_mat("DriverSkin", (0.45, 0.28, 0.20), (0.76, 0.56, 0.44), (0.95, 0.78, 0.66), (0.4, 0.8, 1.0), 0.5)
+car_cel = make_anime_mat("AnimeCarCel", (0.12, 0.02, 0.03), (0.42, 0.04, 0.06), (0.78, 0.12, 0.14), (1.0, 0.90, 0.75), 0.65)
+tire_cel = make_anime_mat("TireCel", (0.02, 0.02, 0.03), (0.05, 0.06, 0.07), (0.12, 0.13, 0.15), rim_strength=0.2)
+skin_cel = make_anime_mat("DriverSkin", (0.45, 0.28, 0.20), (0.76, 0.56, 0.44), (0.95, 0.78, 0.66), (0.4, 0.8, 1.0), 0.45)
 hl_em = make_emissive("Headlight", (1.0, 0.94, 0.80), 45.0)
 brake_em = make_emissive("BrakeLight", (1.0, 0.05, 0.05), 30.0)
 dash_em = make_emissive("DashGlow", (0.25, 0.78, 1.0), 5.0)
@@ -417,7 +446,6 @@ for w in wheels:
     w.keyframe_insert("rotation_euler", frame=205)
     w.keyframe_insert("rotation_euler", frame=360)
 
-# Grip Marks & Rain Streaks
 grip_mat = make_emissive("WetGripMark", (0.02, 0.03, 0.05), 0.5)
 for name, x0, x1 in [("GripL", -0.75, -1.4), ("GripR", 1.15, 0.4)]:
     bpy.ops.mesh.primitive_plane_add(size=1, location=((x0 + x1) / 2, 9.0, 0.01))
@@ -494,7 +522,6 @@ cl = scene.node_tree.links
 cn.clear()
 rl = cn.new("CompositorNodeRLayers")
 
-# Painterly anime brush-stroke filter (Blender 4.2 Kuwahara)
 try:
     kuw = cn.new("CompositorNodeKuwahara")
     kuw.variation = 'ANISOTROPIC'
@@ -522,4 +549,4 @@ cl.new(g_fog.outputs["Image"], g_streak.inputs["Image"])
 cl.new(g_streak.outputs["Image"], comp.inputs["Image"])
 
 bpy.ops.render.render(animation=True)
-print("Rendered 15s 2D-Anime EEVEE Next video ->", scene.render.filepath)
+print("Rendered 15s 2D-Anime video ->", scene.render.filepath)
